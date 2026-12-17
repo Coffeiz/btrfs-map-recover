@@ -1,0 +1,4 @@
+PRI|sda|lv=100|bytenr=100|owner=256|gen=10|level=2|n=3|key=0
+PRI|sda|lv=1073741924|bytenr=100|owner=256|gen=10|level=2|n=3|key=0
+REG|sdb|lv=200|bytenr=200|owner=81900|gen=20|level=1|n=5|key=7
+PRI|sdb|key=9|n=2|level=0|gen=21|owner=81900|bytenr=300|lv=300|extra=ignored

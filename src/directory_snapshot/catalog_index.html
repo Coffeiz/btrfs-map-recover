@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>旧文件系统目录浏览器</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 0; background: #f7f7f8; color: #1a1a1a; }
+  header { padding: 12px 16px; background: #20232a; color: #fff; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  #controls { padding: 10px 16px; background: #fff; border-bottom: 1px solid #ddd; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  #controls input[type=text] { padding: 5px 8px; border: 1px solid #ccc; border-radius: 4px; min-width: 220px; }
+  #controls select { padding: 5px; border: 1px solid #ccc; border-radius: 4px; }
+  #controls label { font-size: 13px; display: flex; align-items: center; gap: 4px; }
+  #status { padding: 6px 16px; font-size: 12px; color: #555; }
+  main { display: flex; }
+  #tree-pane { width: 55%; flex-shrink: 0; padding: 6px 0; border-right: 1px solid #ddd; background: #fff; height: calc(100vh - 130px); overflow: auto; font-size: 13px; }
+  .row { display: flex; align-items: center; padding: 2px 6px; cursor: pointer; white-space: nowrap; border-radius: 3px; }
+  .row:hover { background: #eef3ff; }
+  .row.selected { background: #dde8ff; }
+  .toggle { display: inline-block; width: 16px; text-align: center; color: #888; user-select: none; flex-shrink: 0; }
+  .toggle.leaf { visibility: hidden; }
+  .icon { margin-right: 4px; flex-shrink: 0; }
+  .name { overflow: hidden; text-overflow: ellipsis; }
+  .count { color: #999; font-size: 11px; margin-left: 6px; }
+  .badge { display: inline-block; padding: 0 5px; border-radius: 7px; font-size: 10px; margin-left: 6px; flex-shrink: 0; }
+  .ns-complete, .cs-complete { background: #d7f5d7; color: #1a6b1a; }
+  .ns-orphan { background: #fdf1c8; color: #8a6d1c; }
+  .ns-conflict { background: #fdd; color: #a11; }
+  .ns-invalid { background: #eee; color: #666; }
+  .ns-uncertain { background: #eef; color: #446; }
+  .cs-partial { background: #fdf1c8; color: #8a6d1c; }
+  .cs-missing { background: #fdd; color: #a11; }
+  .cs-unknown { background: #eee; color: #666; }
+  #detail-pane { flex: 1; height: calc(100vh - 130px); overflow: auto; padding: 16px; }
+  #detail-pane dl { display: grid; grid-template-columns: 140px 1fr; row-gap: 8px; column-gap: 10px; font-size: 13px; }
+  #detail-pane dt { color: #666; }
+  #detail-pane dd { margin: 0; word-break: break-all; }
+  #detail-pane .placeholder { color: #999; padding: 20px; font-size: 13px; }
+  .exported-yes { color: #1a6b1a; font-weight: 600; }
+  .exported-no { color: #999; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #16171a; color: #e6e6e6; }
+    #controls, #tree-pane, #detail-pane { background: #1e2025; }
+    .row:hover { background: #262a33; }
+    .row.selected { background: #2f3b57; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>旧文件系统目录浏览器</h1>
+  <span id="counts" style="font-size:12px;opacity:.8"></span>
+</header>
+<div id="controls">
+  <input type="text" id="search" placeholder="搜索文件名/路径，回车定位并展开...">
+  <input type="text" id="owner-filter" placeholder="按owner筛选(如 256)" style="min-width:140px">
+  <select id="ns-filter">
+    <option value="">namespace: 全部</option>
+    <option value="complete">complete</option>
+    <option value="uncertain">uncertain</option>
+    <option value="orphan">orphan</option>
+    <option value="conflict">conflict</option>
+    <option value="invalid">invalid</option>
+  </select>
+  <select id="cs-filter">
+    <option value="">content: 全部</option>
+    <option value="complete">complete</option>
+    <option value="partial">partial</option>
+    <option value="missing">missing</option>
+    <option value="unknown">unknown</option>
+  </select>
+  <label><input type="checkbox" id="only-exported"> 只看已导出</label>
+  <label><input type="checkbox" id="expand-all"> 展开全部匹配</label>
+</div>
+<div id="status">加载中...</div>
+<main>
+  <div id="tree-pane"></div>
+  <div id="detail-pane"><div class="placeholder">点击左侧的文件或目录查看详情</div></div>
+</main>
+<script>
+(function () {
+  let all = [];       // flat compact records: {p,o,i,t,s,n,c,e}
+  let root = null;    // nested tree: {name, path, isDir, children: Map, record}
+  let selectedRow = null;
+
+  function fmtSize(n) {
+    if (n === undefined || n === null) return "";
+    if (n < 1024) return n + " B";
+    const units = ["KB", "MB", "GB", "TB"];
+    let v = n;
+    for (const u of units) { v /= 1024; if (v < 1024) return v.toFixed(1) + " " + u; }
+    return v.toFixed(1) + " PB";
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function loadShards(cb) {
+    const s1 = document.createElement("script");
+    s1.src = "shards/manifest.js";
+    s1.onload = function () {
+      const total = window.CATALOG_SHARD_COUNT || 0;
+      let loaded = 0;
+      if (total === 0) { cb(); return; }
+      for (let i = 0; i < total; i++) {
+        const s = document.createElement("script");
+        s.src = "shards/shard-" + i + ".js";
+        s.onload = function () {
+          loaded++;
+          document.getElementById("status").textContent = "加载中... (" + loaded + "/" + total + " 分片)";
+          if (loaded === total) cb();
+        };
+        document.head.appendChild(s);
+      }
+    };
+    document.head.appendChild(s1);
+  }
+
+  function buildTree(records) {
+    const rootNode = { name: "", path: "", isDir: true, children: new Map(), record: null };
+    for (const r of records) {
+      const parts = r.p.split("/").filter(Boolean);
+      let node = rootNode;
+      let acc = "";
+      for (let i = 0; i < parts.length; i++) {
+        acc = acc ? acc + "/" + parts[i] : parts[i];
+        const isLast = i === parts.length - 1;
+        if (!node.children.has(parts[i])) {
+          node.children.set(parts[i], {
+            name: parts[i], path: acc, isDir: !isLast || r.t === "directory",
+            children: new Map(), record: null,
+          });
+        }
+        node = node.children.get(parts[i]);
+        if (isLast) {
+          node.record = r;
+          if (r.t === "directory") node.isDir = true;
+        }
+      }
+    }
+    return rootNode;
+  }
+
+  function sortedChildren(node) {
+    return Array.from(node.children.values()).sort(function (a, b) {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  function countDescendants(node) {
+    let n = 0;
+    node.children.forEach(function (c) { n += 1 + (c.isDir ? countDescendants(c) : 0); });
+    return n;
+  }
+
+  function makeRow(node, depth) {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.style.paddingLeft = (depth * 16 + 4) + "px";
+    row.dataset.path = node.path;
+
+    const toggle = document.createElement("span");
+    toggle.className = "toggle" + (node.isDir ? "" : " leaf");
+    toggle.textContent = node.isDir ? "▸" : "";
+    row.appendChild(toggle);
+
+    const icon = document.createElement("span");
+    icon.className = "icon";
+    icon.textContent = node.isDir ? "📁" : "📄";
+    row.appendChild(icon);
+
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = node.name || "/";
+    row.appendChild(name);
+
+    if (node.isDir) {
+      const count = document.createElement("span");
+      count.className = "count";
+      count.textContent = "(" + node.children.size + ")";
+      row.appendChild(count);
+    }
+    if (node.record) {
+      const r = node.record;
+      const nsBadge = document.createElement("span");
+      nsBadge.className = "badge ns-" + r.n;
+      nsBadge.textContent = r.n;
+      row.appendChild(nsBadge);
+      if (r.t !== "directory") {
+        const csBadge = document.createElement("span");
+        csBadge.className = "badge cs-" + r.c;
+        csBadge.textContent = r.c;
+        row.appendChild(csBadge);
+      }
+    }
+
+    let childContainer = null;
+    let expanded = false;
+
+    function renderChildren() {
+      if (childContainer) return;
+      childContainer = document.createElement("div");
+      childContainer.className = "children";
+      const kids = sortedChildren(node);
+      for (const kid of kids) {
+        childContainer.appendChild(makeRow(kid, depth + 1));
+      }
+      row.after(childContainer);
+    }
+
+    function setExpanded(v) {
+      expanded = v;
+      toggle.textContent = node.isDir ? (expanded ? "▾" : "▸") : "";
+      if (expanded) {
+        renderChildren();
+        if (childContainer) childContainer.style.display = "";
+      } else if (childContainer) {
+        childContainer.style.display = "none";
+      }
+    }
+
+    row.wrapper = { setExpanded: setExpanded, isExpanded: function () { return expanded; } };
+
+    row.addEventListener("click", function (e) {
+      if (selectedRow) selectedRow.classList.remove("selected");
+      row.classList.add("selected");
+      selectedRow = row;
+      if (node.isDir) setExpanded(!expanded);
+      showDetail(node);
+    });
+
+    return row;
+  }
+
+  function showDetail(node) {
+    const pane = document.getElementById("detail-pane");
+    if (node.isDir && !node.record) {
+      pane.innerHTML =
+        '<h3 style="margin-top:0">' + escapeHtml(node.name || "/") + "</h3>" +
+        "<p>目录，包含 " + node.children.size + " 个直接子项，共 " + countDescendants(node) + " 个后代节点。</p>" +
+        '<p style="color:#999;font-size:12px">路径: ' + escapeHtml(node.path) + "</p>";
+      return;
+    }
+    const r = node.record || {};
+    pane.innerHTML =
+      '<h3 style="margin-top:0">' + escapeHtml(node.name) + "</h3>" +
+      "<dl>" +
+      "<dt>完整路径</dt><dd>" + escapeHtml(node.path) + "</dd>" +
+      "<dt>owner</dt><dd>" + r.o + "</dd>" +
+      "<dt>inode</dt><dd>" + r.i + "</dd>" +
+      "<dt>类型</dt><dd>" + escapeHtml(r.t || "") + "</dd>" +
+      "<dt>大小</dt><dd>" + fmtSize(r.s) + "</dd>" +
+      '<dt>namespace_status</dt><dd><span class="badge ns-' + r.n + '">' + r.n + "</span></dd>" +
+      '<dt>content_status</dt><dd><span class="badge cs-' + r.c + '">' + r.c + "</span></dd>" +
+      '<dt>已导出</dt><dd class="' + (r.e ? "exported-yes" : "exported-no") + '">' + (r.e ? "是" : "否") + "</dd>" +
+      "</dl>";
+  }
+
+  function renderRoot() {
+    const pane = document.getElementById("tree-pane");
+    pane.innerHTML = "";
+    const kids = sortedChildren(root);
+    for (const kid of kids) {
+      pane.appendChild(makeRow(kid, 0));
+    }
+  }
+
+  // Expand every ancestor directory of every row whose path contains `query`,
+  // making matches visible without ever rendering the full tree eagerly.
+  function findAndExpand(query) {
+    if (!query) return [];
+    const lower = query.toLowerCase();
+    const matches = [];
+    function walk(node) {
+      let selfMatch = node.record && node.path.toLowerCase().indexOf(lower) !== -1;
+      let childMatch = false;
+      node.children.forEach(function (c) { if (walk(c)) childMatch = true; });
+      if (selfMatch) matches.push(node);
+      return selfMatch || childMatch;
+    }
+    node_children_scan: for (const kid of Array.from(root.children.values())) {
+      walk(kid);
+    }
+    return matches;
+  }
+
+  function expandPathTo(targetPath) {
+    const parts = targetPath.split("/").filter(Boolean);
+    let node = root;
+    let container = document.getElementById("tree-pane");
+    let acc = "";
+    for (const part of parts) {
+      acc = acc ? acc + "/" + part : part;
+      const rowEl = Array.from(container.querySelectorAll(":scope > .row, .children > .row"))
+        .find(function (el) { return el.dataset.path === acc; });
+      if (rowEl && rowEl.wrapper && !rowEl.wrapper.isExpanded()) {
+        rowEl.wrapper.setExpanded(true);
+      }
+      if (rowEl) container = rowEl.parentElement;
+    }
+  }
+
+  function applyFilters() {
+    const q = document.getElementById("search").value.trim();
+    const owner = document.getElementById("owner-filter").value.trim();
+    const ns = document.getElementById("ns-filter").value;
+    const cs = document.getElementById("cs-filter").value;
+    const onlyExported = document.getElementById("only-exported").checked;
+
+    const anyFilterActive = owner || ns || cs || onlyExported || q;
+    if (!anyFilterActive) {
+      renderRoot();
+      document.getElementById("status").textContent = "";
+      return;
+    }
+
+    // Filtered mode: render a flat list of matching leaves instead of the tree.
+    const results = all.filter(function (r) {
+      if (q && r.p.toLowerCase().indexOf(q.toLowerCase()) === -1) return false;
+      if (owner && String(r.o) !== owner) return false;
+      if (ns && r.n !== ns) return false;
+      if (cs && r.c !== cs) return false;
+      if (onlyExported && !r.e) return false;
+      return true;
+    });
+    const pane = document.getElementById("tree-pane");
+    pane.innerHTML = "";
+    document.getElementById("status").textContent = results.length + " 条匹配结果 (共 " + all.length + " 条)";
+    const cap = 3000;
+    results.slice(0, cap).forEach(function (r) {
+      const row = document.createElement("div");
+      row.className = "row";
+      row.style.paddingLeft = "4px";
+      row.innerHTML =
+        '<span class="toggle leaf"></span><span class="icon">' + (r.t === "directory" ? "📁" : "📄") + "</span>" +
+        '<span class="name" title="' + escapeHtml(r.p) + '">' + escapeHtml(r.p) + "</span>" +
+        '<span class="badge ns-' + r.n + '">' + r.n + "</span>" +
+        (r.t !== "directory" ? '<span class="badge cs-' + r.c + '">' + r.c + "</span>" : "");
+      row.addEventListener("click", function () {
+        if (selectedRow) selectedRow.classList.remove("selected");
+        row.classList.add("selected");
+        selectedRow = row;
+        showDetail({ name: r.p.split("/").pop(), path: r.p, isDir: r.t === "directory", children: new Map(), record: r });
+      });
+      pane.appendChild(row);
+    });
+    if (results.length > cap) {
+      const note = document.createElement("div");
+      note.style.cssText = "padding:8px;color:#999;font-size:12px";
+      note.textContent = "结果过多，仅显示前 " + cap + " 条，请缩小筛选范围";
+      pane.appendChild(note);
+    }
+  }
+
+  ["search", "owner-filter", "ns-filter", "cs-filter"].forEach(function (id) {
+    document.getElementById(id).addEventListener("input", applyFilters);
+    document.getElementById(id).addEventListener("change", applyFilters);
+  });
+  document.getElementById("only-exported").addEventListener("change", applyFilters);
+
+  loadShards(function () {
+    all = (window.CATALOG_SHARDS || []).flat();
+    root = buildTree(all);
+    document.getElementById("status").textContent = "";
+    document.getElementById("counts").textContent = all.length + " 个目录/文件节点";
+    renderRoot();
+  });
+})();
+</script>
+</body>
+</html>

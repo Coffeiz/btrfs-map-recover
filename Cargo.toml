@@ -1,0 +1,33 @@
+[package]
+name = "btrfs-map-recover"
+version = "0.6.1"
+repository = "https://github.com/Coffeiz/btrfs-map-recover"
+include = [
+    "CHANGELOG.md", ".changeset/*.md", ".github/scripts/release.py",
+    "src/**", "docs/**", "Cargo.*", "LICENSE", "README*.md", "tests/**", "examples/**",
+    "AGENTS.md", "agentskills/*/SKILL.md", "browser/*.py", "browser/index.html",
+    "install.sh", "install-release.sh", "rust-toolchain.toml", ".github/workflows/linux.yml", ".github/scripts/smoke.sh",
+]
+edition = "2021"
+description = "Read-only external metadata indexing and recovery tooling for damaged Btrfs filesystems"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+anyhow = "1.0"
+tiny_http = "0.12"
+form_urlencoded = "1.2"
+blake2 = "0.10"
+clap = { version = "4.5", features = ["derive"] }
+flate2 = "1.1.9"
+hex = "0.4"
+libc = "0.2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+xxhash-rust = { version = "0.8", features = ["xxh64"] }
+zstd = "0.13.3"
+
+[dev-dependencies]
+tempfile = "3.12"

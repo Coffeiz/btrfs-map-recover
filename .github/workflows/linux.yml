@@ -1,0 +1,145 @@
+name: Linux
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: version
+        name: Check Cargo version and release tag
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "btrfs-map-recover") | .version')
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version, got $GITHUB_REF_NAME"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Validate bilingual release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 .github/scripts/release.py check
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python3 .github/scripts/release.py notes --version "$VERSION"
+          fi
+      - run: cargo test --locked --all-targets
+      - run: python3 -B -m unittest discover -s browser
+      - run: PREFIX="$RUNNER_TEMP/install" sh install.sh
+      - name: Smoke test source installation
+        run: bash .github/scripts/smoke.sh "$RUNNER_TEMP/install/bin/btrfs-map-recover" "${{ steps.version.outputs.version }}"
+
+  build:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            package_arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            package_arch: arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      PACKAGE_ARCH: ${{ matrix.package_arch }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install native musl compiler and Rust target
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add "$ARCH-unknown-linux-musl"
+      - name: Build, package and test static musl CLI
+        run: |
+          target="$ARCH-unknown-linux-musl"
+          CC=musl-gcc cargo build --release --locked --target "$target" --bin btrfs-map-recover
+          bin="target/$target/release/btrfs-map-recover"
+          readelf -l -d "$bin" > "$RUNNER_TEMP/elf-info"
+          if grep -Eq 'INTERP|NEEDED' "$RUNNER_TEMP/elf-info"; then
+            echo "::error::Expected a static musl executable"
+            exit 1
+          fi
+          name="btrfs-map-recover-v$VERSION-linux-$PACKAGE_ARCH"
+          mkdir packages "$RUNNER_TEMP/$name"
+          install -m 755 "$bin" "$RUNNER_TEMP/$name/btrfs-map-recover"
+          cp LICENSE CHANGELOG.md README.md README.zh-CN.md "$RUNNER_TEMP/$name/"
+          mkdir -p "$RUNNER_TEMP/$name/docs/images"
+          cp docs/agent{,.zh-CN}.md "$RUNNER_TEMP/$name/docs/"
+          cp docs/images/browse-{en,zh}.png "$RUNNER_TEMP/$name/docs/images/"
+          tar -czf "packages/$name.tar.gz" -C "$RUNNER_TEMP" "$name"
+          unpack=$(mktemp -d)
+          tar -xzf "packages/$name.tar.gz" -C "$unpack"
+          bash .github/scripts/smoke.sh "$unpack/$name/btrfs-map-recover" "$VERSION"
+      - name: Test installer against the packaged binary before publication
+        run: |
+          export ARCHIVES="$PWD/packages"
+          export PREFIX="$RUNNER_TEMP/test-install"
+          (cd packages && sha256sum *.tar.gz > SHA256SUMS)
+          gh() { cp "$ARCHIVES/"*.tar.gz "$ARCHIVES/SHA256SUMS" .; }
+          export -f gh
+          BMR_USE_GH=1 bash install-release.sh "v$VERSION"
+          cmp "$PREFIX/bin/btrfs-map-recover" "target/$ARCH-unknown-linux-musl/release/btrfs-map-recover"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.package_arch }}
+          path: packages/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [verify, build]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: packages
+      - name: Check both archives and publish the existing tag
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          test "$tag" = "$GITHUB_REF_NAME"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          assets=(btrfs-map-recover-"$tag"-linux-{amd64,arm64}.tar.gz)
+          sha256sum "${assets[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          python3 ../.github/scripts/release.py notes --version "$VERSION" > "$RUNNER_TEMP/notes.md"
+          flags=(--verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md")
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$tag" "${flags[@]}" "${assets[@]}" SHA256SUMS

@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>recovery-browser</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 0; background: #f7f7f8; color: #1a1a1a; }
+  header { padding: 12px 16px; background: #20232a; color: #fff; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  header select { padding: 4px 8px; border-radius: 4px; border: 1px solid #555; background: #2a2d34; color: #fff; }
+  #controls { padding: 10px 16px; background: #fff; border-bottom: 1px solid #ddd; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  #controls input[type=text] { padding: 5px 8px; border: 1px solid #ccc; border-radius: 4px; min-width: 220px; }
+  #controls select { padding: 5px; border: 1px solid #ccc; border-radius: 4px; }
+  #side-tabs { display: flex; gap: 4px; padding: 0 16px; background: #fff; border-bottom: 1px solid #ddd; }
+  #side-tabs button { padding: 6px 10px; border: none; background: none; cursor: pointer; font-size: 12px; color: #555; border-bottom: 2px solid transparent; }
+  #side-tabs button.active { color: #20232a; border-bottom-color: #20232a; font-weight: 600; }
+  #status { padding: 6px 16px; font-size: 12px; color: #555; }
+  main { display: flex; }
+  #tree-pane { width: 50%; flex-shrink: 0; padding: 6px 0; border-right: 1px solid #ddd; background: #fff; height: calc(100vh - 190px); overflow: auto; font-size: 13px; }
+  .row { display: flex; align-items: center; padding: 2px 6px; cursor: pointer; white-space: nowrap; border-radius: 3px; }
+  .row:hover { background: #eef3ff; }
+  .row.selected { background: #dde8ff; }
+  .toggle { display: inline-block; width: 16px; text-align: center; color: #888; user-select: none; flex-shrink: 0; }
+  .toggle.leaf { visibility: hidden; }
+  .icon { margin-right: 4px; flex-shrink: 0; }
+  .name { overflow: hidden; text-overflow: ellipsis; }
+  .count { color: #999; font-size: 11px; margin-left: 6px; }
+  .badge { display: inline-block; padding: 0 5px; border-radius: 7px; font-size: 10px; margin-left: 6px; flex-shrink: 0; }
+  .size-badge { background: #eef2f7; color: #52606d; font-variant-numeric: tabular-nums; }
+  .tag-cur, .tag-base { background: #d7f5d7; color: #1a6b1a; }
+  .tag-hist { background: #fdf1c8; color: #8a6d1c; }
+  .tag-chain { background: #d7ecf5; color: #1a5a6b; }
+  .tag-synth { background: #fdf1c8; color: #8a6d1c; }
+  .tag-snap, .tag-xsnap { background: #e8d7f5; color: #5a1a6b; }
+  .tag-ver { background: #fdd; color: #a11; }
+  .tag-other { background: #eee; color: #666; }
+  .r-complete_readable_unverified, .cf-high { background: #d7f5d7; color: #1a6b1a; }
+  .r-metadata_complete_not_read, .cf-unknown { background: #eee; color: #666; }
+  .r-empty { background: #eee; color: #999; }
+  .r-unmapped, .cf-low { background: #fdd; color: #a11; }
+  .r-partial_readable, .cf-medium { background: #fdf1c8; color: #8a6d1c; }
+  .r-unreadable { background: #fdd; color: #a11; }
+  .r-source_missing, .r-source_mismatch, .r-path_conflict { background: #fdd; color: #a11; }
+  .badge-alias { background: #dde; color: #446; }
+  #detail-pane { flex: 1; height: calc(100vh - 190px); overflow: auto; padding: 16px; }
+  #detail-pane dl { display: grid; grid-template-columns: 180px 1fr; row-gap: 8px; column-gap: 10px; font-size: 13px; }
+  #detail-pane dt { color: #666; }
+  #detail-pane dd { margin: 0; word-break: break-all; }
+  #detail-pane .placeholder { color: #999; padding: 20px; font-size: 13px; }
+  #side-panel { padding: 16px; height: calc(100vh - 190px); overflow: auto; }
+  #side-panel table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  #side-panel th, #side-panel td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #eee; word-break: break-all; }
+  #side-panel th { background: #f5f5f5; position: sticky; top: 0; }
+  #side-panel pre { font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #16171a; color: #e6e6e6; }
+    #controls, #tree-pane, #detail-pane, #side-tabs, #side-panel th { background: #1e2025; color: #e6e6e6; }
+    .row:hover { background: #262a33; }
+    .row.selected { background: #2f3b57; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>recovery-browser</h1>
+  <select id="dataset-select"><option>加载数据集列表...</option></select>
+  <span id="counts" style="font-size:12px;opacity:.8"></span>
+</header>
+<div id="controls">
+  <input type="text" id="search" placeholder="搜索文件名/路径，回车定位并展开...">
+  <input type="text" id="owner-filter" placeholder="按owner筛选" style="min-width:120px">
+  <select id="src-filter"><option value="">来源: 全部</option></select>
+  <select id="tag-filter">
+    <option value="">标签: 全部</option>
+    <option value="cur">current/base</option>
+    <option value="hist">historical</option>
+    <option value="chain">chain</option>
+    <option value="synth">synthetic</option>
+    <option value="snap">snapshot-shared</option>
+    <option value="xsnap">cross-snapshot</option>
+    <option value="ver">version</option>
+  </select>
+  <select id="r-filter">
+    <option value="">可读/置信度: 全部</option>
+    <option value="complete_readable_unverified">complete_readable_unverified</option>
+    <option value="metadata_complete_not_read">metadata_complete_not_read</option>
+    <option value="empty">empty</option>
+    <option value="unmapped">unmapped</option>
+    <option value="partial_readable">partial_readable</option>
+    <option value="unreadable">unreadable</option>
+    <option value="high">confidence: high</option>
+    <option value="medium">confidence: medium</option>
+    <option value="low">confidence: low</option>
+  </select>
+  <label style="font-size:13px;display:flex;align-items:center;gap:4px"><input type="checkbox" id="only-alias"> 只看alias/synthetic</label>
+</div>
+<div id="side-tabs">
+  <button data-side="tree" class="active">目录树</button>
+  <button data-side="aliases">alias/candidates (<span id="cnt-aliases">-</span>)</button>
+  <button data-side="versions">version (<span id="cnt-versions">-</span>)</button>
+  <button data-side="conflicts">conflict/unresolved (<span id="cnt-conflicts">-</span>)</button>
+  <button data-side="source-summary">来源统计</button>
+</div>
+<div id="status">加载中...</div>
+<main>
+  <div id="tree-pane"></div>
+  <div id="side-panel" style="display:none; width:50%; border-right:1px solid #ddd;"></div>
+  <div id="detail-pane"><div class="placeholder">点击左侧的文件或目录查看详情</div></div>
+</main>
+<script>
+(function () {
+  let all = [];
+  let root = null;
+  let selectedRow = null;
+  let sideData = {};
+  let datasets = [];
+  let currentDatasetId = null;
+  let loadedShardScripts = [];
+
+  function fmtSize(n) {
+    if (n === undefined || n === null) return "";
+    if (n < 1024) return n + " B";
+    const units = ["KB", "MB", "GB", "TB"];
+    let v = n;
+    for (const u of units) { v /= 1024; if (v < 1024) return v.toFixed(1) + " " + u; }
+    return v.toFixed(1) + " PB";
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function clearShardState() {
+    loadedShardScripts.forEach(function (s) { s.remove(); });
+    loadedShardScripts = [];
+    window.CATALOG_SHARDS = [];
+    window.CATALOG_SHARD_COUNT = 0;
+  }
+
+  function loadShards(datasetId, cb) {
+    clearShardState();
+    const manifestScript = document.createElement("script");
+    manifestScript.src = datasetId + "/shards/manifest.js";
+    manifestScript.onload = function () {
+      const total = window.CATALOG_SHARD_COUNT || 0;
+      let loaded = 0;
+      if (total === 0) { cb(); return; }
+      for (let i = 0; i < total; i++) {
+        const s = document.createElement("script");
+        s.src = datasetId + "/shards/shard-" + i + ".js";
+        s.onload = function () {
+          loaded++;
+          document.getElementById("status").textContent = "加载中... (" + loaded + "/" + total + " 分片)";
+          if (loaded === total) cb();
+        };
+        document.head.appendChild(s);
+        loadedShardScripts.push(s);
+      }
+    };
+    document.head.appendChild(manifestScript);
+    loadedShardScripts.push(manifestScript);
+  }
+
+  function buildTree(records) {
+    const rootNode = { name: "", path: "", isDir: true, children: new Map(), record: null };
+    for (const r of records) {
+      const parts = r.p.split("/").filter(Boolean);
+      let node = rootNode;
+      let acc = "";
+      for (let i = 0; i < parts.length; i++) {
+        acc = acc ? acc + "/" + parts[i] : parts[i];
+        const isLast = i === parts.length - 1;
+        if (!node.children.has(parts[i])) {
+          node.children.set(parts[i], { name: parts[i], path: acc, isDir: !isLast || r.t === "directory", children: new Map(), record: null });
+        }
+        node = node.children.get(parts[i]);
+        if (isLast) {
+          node.record = r;
+          if (r.t === "directory") node.isDir = true;
+        }
+      }
+    }
+    return rootNode;
+  }
+
+  function sortedChildren(node) {
+    return Array.from(node.children.values()).sort(function (a, b) {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  function countDescendants(node) {
+    let n = 0;
+    node.children.forEach(function (c) { n += 1 + (c.isDir ? countDescendants(c) : 0); });
+    return n;
+  }
+
+  // Directory records carry only their own Btrfs metadata size.  For the
+  // browser, show the useful recursive size instead: the sum of descendant
+  // non-directory entries.  This is display-only and does not alter catalog
+  // evidence or export semantics.
+  function aggregateSize(node) {
+    if (!node.isDir) return Number(node.record && node.record.s) || 0;
+    let total = 0;
+    node.children.forEach(function (child) { total += aggregateSize(child); });
+    return total;
+  }
+
+  function badgesFor(r) {
+    let html = "";
+    if (r.tag) html += '<span class="badge tag-' + r.tag + '">' + r.tag + "</span>";
+    if (r.r) html += '<span class="badge r-' + r.r + '">' + r.r + "</span>";
+    if (r.cf) html += '<span class="badge cf-' + r.cf + '">' + r.cf + "</span>";
+    if (r.ma === "alias") html += '<span class="badge badge-alias">alias</span>';
+    return html;
+  }
+
+  function makeRow(node, depth) {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.style.paddingLeft = (depth * 16 + 4) + "px";
+    row.dataset.path = node.path;
+
+    const toggle = document.createElement("span");
+    toggle.className = "toggle" + (node.isDir ? "" : " leaf");
+    toggle.textContent = node.isDir ? "▸" : "";
+    row.appendChild(toggle);
+
+    const icon = document.createElement("span");
+    icon.className = "icon";
+    icon.textContent = node.isDir ? "📁" : "📄";
+    row.appendChild(icon);
+
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = node.name || "/";
+    row.appendChild(name);
+
+    const size = document.createElement("span");
+    size.className = "badge size-badge";
+    size.textContent = fmtSize(node.isDir ? aggregateSize(node) : (node.record && node.record.s));
+    row.appendChild(size);
+
+    if (node.isDir) {
+      const count = document.createElement("span");
+      count.className = "count";
+      count.textContent = "(" + node.children.size + ")";
+      row.appendChild(count);
+    }
+    const r = node.record;
+    if (r) {
+      const b = document.createElement("span");
+      b.innerHTML = badgesFor(r);
+      row.appendChild(b);
+    }
+
+    let childContainer = null;
+    let expanded = false;
+
+    function renderChildren() {
+      if (childContainer) return;
+      childContainer = document.createElement("div");
+      childContainer.className = "children";
+      const kids = sortedChildren(node);
+      for (const kid of kids) childContainer.appendChild(makeRow(kid, depth + 1));
+      row.after(childContainer);
+    }
+
+    function setExpanded(v) {
+      expanded = v;
+      toggle.textContent = node.isDir ? (expanded ? "▾" : "▸") : "";
+      if (expanded) {
+        renderChildren();
+        if (childContainer) childContainer.style.display = "";
+      } else if (childContainer) {
+        childContainer.style.display = "none";
+      }
+    }
+
+    row.addEventListener("click", function () {
+      if (selectedRow) selectedRow.classList.remove("selected");
+      row.classList.add("selected");
+      selectedRow = row;
+      if (node.isDir) setExpanded(!expanded);
+      showDetail(node);
+    });
+
+    return row;
+  }
+
+  // Finds one representative record below `node` (BFS, first match) --
+  // used only to show read-only, clearly-labeled *inferred* context
+  // (owner/source/tag) for a directory node that has no compose entry of
+  // its own. Never fabricates file_type/inode/path for the directory
+  // itself; never written back anywhere.
+  function findDescendantRecord(node) {
+    const queue = [node];
+    while (queue.length) {
+      const n = queue.shift();
+      if (n.record) return n.record;
+      n.children.forEach(function (c) { queue.push(c); });
+    }
+    return null;
+  }
+
+  function showDetail(node) {
+    const pane = document.getElementById("detail-pane");
+    if (node.isDir && !node.record) {
+      // This directory has no compose entry of its own -- it exists in
+      // the tree only because a descendant file/directory's path implies
+      // it (buildTree() creates intermediate nodes for every path
+      // segment). That is not a rendering bug: showing nothing here would
+      // be, so surface *why* and give best-effort inferred context from
+      // a descendant instead of a bare "目录，包含N个子项" dead end.
+      const sample = findDescendantRecord(node);
+      let html = '<h3 style="margin-top:0">' + escapeHtml(node.name || "/") + "</h3>" +
+        "<p>目录，包含 " + node.children.size + " 个直接子项，共 " + countDescendants(node) + " 个后代节点，递归大小 " + fmtSize(aggregateSize(node)) + "。</p>" +
+        '<p style="color:#999;font-size:12px">路径: ' + escapeHtml(node.path) + "</p>" +
+        '<div class="warn-box" style="background:#3a3320;color:#e0c878;padding:8px;border-radius:4px;font-size:12px;margin-top:8px">' +
+        "此目录节点没有独立的 compose 条目（entry_id）——它是浏览器根据子路径隐式生成的结构节点，" +
+        "不是数据缺失或渲染 bug；这类目录本身从未在 compose 输出中被单独解析过。" +
+        "</div>";
+      if (sample) {
+        html += '<h4 style="margin:14px 0 6px;font-size:13px;color:#999">从子项推断的上下文（仅供参考，非本目录自身数据）</h4><dl>' +
+          "<dt>owner (来自子项)</dt><dd>" + (sample.o != null ? sample.o : "-") + "</dd>" +
+          "<dt>source (来自子项)</dt><dd>" + escapeHtml(sample.src || "-") + "</dd>" +
+          "<dt>tag (来自子项)</dt><dd>" + escapeHtml(sample.tag || "-") + "</dd>" +
+          "</dl>";
+      }
+      pane.innerHTML = html;
+      return;
+    }
+    const r = node.record || {};
+    const fields = [
+      ["path", node.path], ["entry_id", r.eid], ["owner", r.o], ["inode", r.i],
+      ["file_type", r.t], ["size", fmtSize(r.s)], ["merge_action / resolution", r.ma],
+      ["source", r.src], ["tag", r.tag], ["readability_status", r.r], ["confidence", r.cf],
+      ["validation_mode", r.vm], ["requested_owner", r.rqo], ["header_owner", r.ho],
+      ["source_snapshot_owner", r.sso],
+    ];
+    let html = '<h3 style="margin-top:0">' + escapeHtml(node.name || "/") + "</h3><dl>";
+    fields.forEach(function (kv) {
+      if (kv[1] === undefined || kv[1] === null || kv[1] === "") return;
+      html += "<dt>" + escapeHtml(kv[0]) + "</dt><dd>" + escapeHtml(String(kv[1])) + "</dd>";
+    });
+    html += "</dl>";
+    pane.innerHTML = html;
+  }
+
+  function renderRoot() {
+    const pane = document.getElementById("tree-pane");
+    pane.innerHTML = "";
+    const kids = sortedChildren(root);
+    for (const kid of kids) pane.appendChild(makeRow(kid, 0));
+  }
+
+  function populateSourceFilter() {
+    const sel = document.getElementById("src-filter");
+    const sources = Array.from(new Set(all.map(function (r) { return r.src; }).filter(Boolean))).sort();
+    sel.innerHTML = '<option value="">来源: 全部</option>' +
+      sources.map(function (s) { return '<option value="' + escapeHtml(s) + '">' + escapeHtml(s) + "</option>"; }).join("");
+  }
+
+  function applyFilters() {
+    const q = document.getElementById("search").value.trim();
+    const owner = document.getElementById("owner-filter").value.trim();
+    const src = document.getElementById("src-filter").value;
+    const tag = document.getElementById("tag-filter").value;
+    const rf = document.getElementById("r-filter").value;
+    const onlyAlias = document.getElementById("only-alias").checked;
+
+    const anyFilterActive = owner || src || tag || rf || onlyAlias || q;
+    if (!anyFilterActive) {
+      renderRoot();
+      document.getElementById("status").textContent = "";
+      return;
+    }
+    const results = all.filter(function (r) {
+      if (q && r.p.toLowerCase().indexOf(q.toLowerCase()) === -1) return false;
+      if (owner && String(r.o) !== owner) return false;
+      if (src && (r.src || "").indexOf(src) !== 0) return false;
+      if (tag && r.tag !== tag) return false;
+      if (rf && r.r !== rf && r.cf !== rf) return false;
+      if (onlyAlias && r.ma !== "alias" && r.tag !== "synth") return false;
+      return true;
+    });
+    const pane = document.getElementById("tree-pane");
+    pane.innerHTML = "";
+    document.getElementById("status").textContent = results.length + " 条匹配结果 (共 " + all.length + " 条)";
+    const cap = 3000;
+    results.slice(0, cap).forEach(function (r) {
+      const row = document.createElement("div");
+      row.className = "row";
+      row.style.paddingLeft = "4px";
+      row.innerHTML = '<span class="toggle leaf"></span><span class="icon">' + (r.t === "directory" ? "📁" : "📄") + "</span>" +
+        '<span class="name" title="' + escapeHtml(r.p) + '">' + escapeHtml(r.p) + "</span>" + badgesFor(r);
+      row.addEventListener("click", function () {
+        if (selectedRow) selectedRow.classList.remove("selected");
+        row.classList.add("selected");
+        selectedRow = row;
+        showDetail({ name: r.p.split("/").pop(), path: r.p, isDir: r.t === "directory", children: new Map(), record: r });
+      });
+      pane.appendChild(row);
+    });
+    if (results.length > cap) {
+      const note = document.createElement("div");
+      note.style.cssText = "padding:8px;color:#999;font-size:12px";
+      note.textContent = "结果过多，仅显示前 " + cap + " 条，请缩小筛选范围";
+      pane.appendChild(note);
+    }
+  }
+
+  function safeFetchJson(url) {
+    return fetch(url).then(function (r) { return r.ok ? r.json() : (Array.isArray ? [] : {}); }).catch(function () { return []; });
+  }
+
+  function loadSideData(datasetId, cb) {
+    Promise.all([
+      safeFetchJson(datasetId + "/data/aliases.json"),
+      safeFetchJson(datasetId + "/data/versions.json"),
+      safeFetchJson(datasetId + "/data/conflicts.json"),
+      fetch(datasetId + "/data/source-summary.json").then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; }),
+    ]).then(function (res) {
+      sideData.aliases = Array.isArray(res[0]) ? res[0] : [];
+      sideData.versions = Array.isArray(res[1]) ? res[1] : [];
+      sideData.conflicts = Array.isArray(res[2]) ? res[2] : [];
+      sideData.sourceSummary = res[3] || {};
+      document.getElementById("cnt-aliases").textContent = sideData.aliases.length;
+      document.getElementById("cnt-versions").textContent = sideData.versions.length;
+      document.getElementById("cnt-conflicts").textContent = sideData.conflicts.length;
+      cb();
+    });
+  }
+
+  function renderSidePanel(kind) {
+    const treePane = document.getElementById("tree-pane");
+    const sidePane = document.getElementById("side-panel");
+    if (kind === "tree") { treePane.style.display = ""; sidePane.style.display = "none"; return; }
+    treePane.style.display = "none";
+    sidePane.style.display = "";
+    if (kind === "source-summary") {
+      sidePane.innerHTML = "<h3>来源统计</h3><pre>" + escapeHtml(JSON.stringify(sideData.sourceSummary, null, 2)) + "</pre>";
+      return;
+    }
+    const rows = sideData[kind] || [];
+    let html = '<p style="font-size:12px;color:#999">' + rows.length + " 条记录</p><table><thead><tr>";
+    const keys = rows.length ? Object.keys(rows[0]).filter(function (k) { return typeof rows[0][k] !== "object"; }).slice(0, 8) : [];
+    keys.forEach(function (k) { html += "<th>" + escapeHtml(k) + "</th>"; });
+    html += "</tr></thead><tbody>";
+    rows.slice(0, 2000).forEach(function (row) {
+      html += "<tr>";
+      keys.forEach(function (k) { html += "<td>" + escapeHtml(JSON.stringify(row[k])) + "</td>"; });
+      html += "</tr>";
+    });
+    html += "</tbody></table>";
+    if (rows.length > 2000) html += '<p style="color:#999;font-size:12px">仅显示前2000条</p>';
+    sidePane.innerHTML = html;
+  }
+
+  function loadDataset(id) {
+    currentDatasetId = id;
+    document.getElementById("status").textContent = "加载中...";
+    ["search", "owner-filter", "tag-filter", "r-filter"].forEach(function (elId) { document.getElementById(elId).value = ""; });
+    document.getElementById("only-alias").checked = false;
+    loadShards(id, function () {
+      all = (window.CATALOG_SHARDS || []).flat();
+      root = buildTree(all);
+      populateSourceFilter();
+      loadSideData(id, function () {
+        document.getElementById("status").textContent = "";
+        document.getElementById("counts").textContent = all.length.toLocaleString() + " 个目录/文件节点";
+        renderRoot();
+        document.getElementById("detail-pane").innerHTML = '<div class="placeholder">点击左侧的文件或目录查看详情</div>';
+      });
+    });
+  }
+
+  ["search", "owner-filter", "src-filter", "tag-filter", "r-filter"].forEach(function (id) {
+    document.getElementById(id).addEventListener("input", applyFilters);
+    document.getElementById(id).addEventListener("change", applyFilters);
+  });
+  document.getElementById("only-alias").addEventListener("change", applyFilters);
+
+  document.querySelectorAll("#side-tabs button").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      document.querySelectorAll("#side-tabs button").forEach(function (b) { b.classList.remove("active"); });
+      btn.classList.add("active");
+      renderSidePanel(btn.dataset.side);
+    });
+  });
+
+  document.getElementById("dataset-select").addEventListener("change", function (ev) {
+    loadDataset(ev.target.value);
+  });
+
+  fetch("datasets.json").then(function (r) { return r.json(); }).then(function (list) {
+    datasets = list;
+    const sel = document.getElementById("dataset-select");
+    sel.innerHTML = datasets.map(function (d) {
+      return '<option value="' + escapeHtml(d.id) + '">' + escapeHtml(d.label) + " (" + (d.entry_count || 0).toLocaleString() + ")</option>";
+    }).join("");
+    if (datasets.length) {
+      sel.value = datasets[datasets.length - 1].id;
+      loadDataset(sel.value);
+    } else {
+      document.getElementById("status").textContent = "没有可用数据集";
+    }
+  });
+})();
+</script>
+</body>
+</html>

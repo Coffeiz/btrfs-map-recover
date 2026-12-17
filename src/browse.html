@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="__LANG__">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Btrfs Map Recover</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#182942;background:#f5f7fb}
+header,nav,form,.bar,button,.row,footer,.pair{display:flex;align-items:center;gap:10px}
+header{height:70px;padding:0 4%;background:#13233c;color:white}strong{font-size:18px;letter-spacing:-.45px}
+button,input{font:inherit;color:inherit;border:none;background:none}button{cursor:pointer;padding:8px 11px;border-radius:7px}
+button:disabled{opacity:.4;cursor:default}
+:is(nav,#crumb,footer) button:enabled:hover,.active{background:#e9efff;color:#224fc9}
+button:focus-visible,summary:focus-visible{outline:2px solid #305cdb;outline-offset:2px}
+header button:hover{background:#293f60}
+form:focus-within{border-color:#668bee;box-shadow:0 0 0 3px #305cdb15}
+form input:focus{outline:none}form button:hover{background:#2149bd}
+header button{border:1px solid #536079}header span{color:#7fe2c3;margin-left:auto;font-size:13px}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.logo{background:#466bed;border-radius:10px;padding:7px;display:flex}.logo svg{width:24px;height:24px}
+main{max-width:1500px;margin:28px auto;padding:0 4%}h1{font-size:26px;letter-spacing:-.7px;margin:0}
+.bar{justify-content:space-between;flex-wrap:wrap}
+form,article,aside{border:1px solid #dce3ef;border-radius:12px;background:white;box-shadow:0 2px 4px #233d6305}
+form{padding:4px 8px 4px 14px;color:#62718b}input{width:245px;padding:6px 0;min-width:0}
+form button{background:#305cdb;color:white}nav{margin:22px 0;flex-wrap:wrap;gap:5px}
+nav button{font-weight:550;color:#51607a}b{font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;background:#8095bc20;padding:3px 7px;border-radius:6px}
+section{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,31%);gap:20px;align-items:start}
+article,aside{min-width:0;overflow:hidden}aside{padding:21px}h2{font-size:16px;margin:0 0 18px}
+#crumb{display:flex;align-items:center;flex-wrap:wrap;padding:12px;color:#506586}
+#crumb button{overflow-wrap:anywhere}#crumb button:last-child{color:#192f53;font-weight:600}
+.row{position:relative;padding:0 18px;min-height:49px;border-top:1px solid #edf0f6}
+.row button:first-child{flex:1;min-width:0;text-align:left;padding-left:0;overflow-wrap:anywhere}
+.row button:first-child::after{content:"";position:absolute;inset:0}
+.row .info{position:relative;z-index:1}
+.row .info:is(:hover,:focus-visible) svg{color:#174ed0;fill:#fff;stroke-width:2.2}
+.row span{width:84px;font-size:13px;color:#748199}.row svg{color:#7c90b3}.row .folder svg{fill:#e5edff;color:#4472de}
+.row[data-path]:not(.selected):hover{background:#f2f6fd}
+.row.selected{background:#e6efff;box-shadow:inset 3px 0 #386be0}
+.selected button,.selected .info svg{color:#204fbc}
+@media(min-width:801px){aside{position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:auto}}
+.labels{background:#f8faff;min-height:36px;color:#6a7891;font-size:12px}.labels div{flex:1}.labels i{width:40px}
+footer{padding:12px 18px;border-top:1px solid #edf0f6;font-size:13px;color:#65738b}footer span{margin-right:auto}
+.pair{justify-content:space-between;padding:10px 0;border-bottom:1px solid #eef1f7;color:#63728c}.pair span{color:#203757}
+#name{font-size:17px;overflow-wrap:anywhere;font-weight:600;margin:12px 0 14px}
+#badge{display:inline-flex;background:#e9f8f1;color:#14755f;padding:5px 10px;border-radius:6px;font-size:12px}
+summary{cursor:pointer;color:#3859ac;padding:10px 0}details{border-bottom:1px solid #edf0f6}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+p{color:#65738b;line-height:1.6;font-size:13px}.empty{padding:20px}
+@media(max-width:800px){section{grid-template-columns:1fr}header span{font-size:0}form{width:100%}input{flex:1;width:0}nav button{font-size:12px;padding:7px}.row span{width:52px}.row{padding:0 10px}}
+</style>
+<header><div class="logo"><svg viewBox="0 0 24 24"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg></div><strong>Btrfs Map Recover</strong><span id="safe"></span><button id="language"></button></header>
+<main>
+<div class="bar"><h1></h1><form><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m16 16 6 6"/></svg><input type="search"><button></button></form></div>
+<nav></nav>
+<section><article><div id="crumb"></div><div id="list"></div><footer></footer></article>
+<aside><h2></h2><div id="info"></div></aside></section>
+<p id="note"></p>
+</main>
+<script>
+const counts=__COUNTS__, $=s=>document.querySelector(s)
+const translations={
+ en:{title:'Recovery catalog',safe:'●  Read only',search:'Search',hint:'Search all paths',entries:'Directory',versions:'Versions',aliases:'Aliases',conflicts:'Conflicts',provenance:'Provenance',root:'All files',name:'Name',type:'Type',dir:'Folder',file:'File',details:'Details',pick:'Select a record to inspect its metadata.',empty:'No records',error:'Could not load records.',prev:'Previous',next:'Next',page:'Page',owner:'Tree owner',inode:'Inode',size:'Size',source_generation:'Generation',confidence:'Confidence',note:'Catalog metadata only. A listed path does not guarantee readable file contents.',loading:'Loading…',high:'High',medium:'Medium',low:'Low'},
+ zh:{title:'恢复目录',safe:'●  只读模式',search:'搜索',hint:'搜索全部路径',entries:'目录',versions:'版本',aliases:'别名',conflicts:'冲突',provenance:'来源',root:'全部文件',name:'名称',type:'类型',dir:'文件夹',file:'文件',details:'详细信息',pick:'选择记录以查看元数据。',empty:'暂无记录',error:'无法加载记录。',prev:'上一页',next:'下一页',page:'页码',owner:'所属树',inode:'索引节点',size:'大小',source_generation:'代数',confidence:'置信度',note:'仅展示目录元数据。路径可见不代表文件内容可完整读取。',loading:'加载中…',high:'高',medium:'中',low:'低'}
+}
+let zh=document.documentElement.lang==='zh-CN',t,path='/',kind='',q='',offset=0,selected='',detailOffset=0,seq=0,detailSeq=0
+const icons={folder:'M2 6a2 2 0 0 1 2-2h6l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z',file:'M5 2h9l5 5v15H5zM14 2v6h5M9 13h6M9 17h4',info:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 11v5M12 7v.4'}
+function add(parent,tag,text=''){const e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
+function button(parent,label,action,icon){
+ const b=add(parent,'button',label);b.onclick=action
+ if(icon){
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),p=document.createElementNS(ns,'path')
+  svg.setAttribute('viewBox','0 0 24 24');p.setAttribute('d',icons[icon]);svg.append(p);b.prepend(svg);b.className=icon
+ }
+ return b
+}
+function controls(parent,n,more,go){
+ parent.replaceChildren();add(parent,'span',t.page+' '+(1+n/100))
+ button(parent,t.prev,()=>go(n-100)).disabled=!n
+ button(parent,t.next,()=>go(n+100)).disabled=!more
+}
+async function api(params){
+ const r=await fetch('/api?'+new URLSearchParams(params))
+ if(!r.ok)throw Error()
+ return r.json()
+}
+async function inspect(p,n=0){
+ const id=++detailSeq,info=$('#info')
+ selected=p;detailOffset=n
+ for(const row of document.querySelectorAll('.row'))row.classList.toggle('selected',row.dataset.path===p)
+ info.replaceChildren()
+ if(!p){add(info,'p',t.pick);return}
+ add(info,'div',p.split('/').pop()).id='name'
+ try{
+  const {rows,more}=await api({path:p,detail:1,offset:n})
+  if(id!==detailSeq)return
+  if(!rows.length)add(info,'p',t.empty)
+  const entry=rows.find(r=>r[0]==='entries')
+  if(entry){
+   const data=JSON.parse(entry[1])
+   if(['high','medium','low'].includes(data.confidence))add(info,'div',t.confidence+' · '+t[data.confidence]).id='badge'
+   for(const key of ['owner','inode','size','source_generation']){
+    const v=data[key]
+    if(v!=null&&Number.isSafeInteger(v))add(add(info,'div',t[key]),'span',String(v)+(key==='size'?' B':'')).parentNode.className='pair'
+   }
+  }
+  for(const [k,raw] of rows){
+   const box=add(info,'details');add(box,'summary',k==='entries'?(zh?'原始条目':'Raw entry'):t[k]);add(box,'pre',raw)
+  }
+  if(n||more)controls(add(info,'footer'),n,more,i=>inspect(p,i))
+ }catch{if(id===detailSeq)info.textContent=t.error}
+}
+function go(p='/',k='',term=''){
+ path=p;kind=k;q=term;offset=0;selected='';detailOffset=0;render()
+}
+async function render(){
+ const id=++seq
+ t=zh?translations.zh:translations.en
+ document.documentElement.lang=zh?'zh-CN':'en'
+ document.title=t.title+' · Btrfs Map Recover'
+ $('h1').textContent=t.title;$('#safe').textContent=t.safe;$('#language').textContent=zh?'English':'简体中文'
+ $('input').placeholder=t.hint;$('input').setAttribute('aria-label',t.hint);$('input').value=q;$('form button').textContent=t.search
+ $('h2').textContent=t.details;$('#note').textContent=t.note
+ const nav=$('nav'),crumb=$('#crumb'),list=$('#list')
+ nav.replaceChildren();crumb.replaceChildren();$('footer').replaceChildren()
+ for(const k of ['entries','versions','aliases','conflicts','provenance']){
+  const count=counts[k]
+  const key=k==='entries'?'':k,b=button(nav,t[k],()=>go('/',key))
+  b.setAttribute('aria-pressed',kind===key)
+  if(kind===key)b.className='active'
+  add(b,'b',count.toLocaleString('en-US'))
+ }
+ button(crumb,t.root,()=>go())
+ let cur=''
+ for(const part of path.split('/').filter(Boolean)){
+  cur+='/'+part;const dest=cur;add(crumb,'span','/');button(crumb,part,()=>go(dest))
+ }
+ if(kind||q)add(crumb,'span','/ '+(kind?t[kind]:t.search)+(q?' · '+q:''))
+ inspect(selected,detailOffset)
+ list.textContent=t.loading
+ try{
+  const {rows,more}=await api({path,offset,kind,q})
+  if(id!==seq)return
+  list.replaceChildren()
+  const labels=add(list,'div');labels.className='row labels'
+  add(labels,'div',t.name);add(labels,'span',t.type);add(labels,'i')
+  if(!rows.length)add(list,'p',t.empty).className='empty'
+  for(const [p,f] of rows){
+   const row=add(list,'div');row.className='row'+(p===selected?' selected':'');row.dataset.path=p
+   button(row,kind||q?p:p.split('/').pop(),()=>f&&!kind?go(p):inspect(p),f?'folder':'file')
+   add(row,'span',f?t.dir:t.file)
+   const info=button(row,'',()=>inspect(p),'info')
+   info.title=t.details
+   info.setAttribute('aria-label',t.details+' '+p)
+  }
+  controls($('footer'),offset,more,n=>{offset=n;selected='';detailOffset=0;render();crumb.scrollIntoView({block:'nearest'})})
+ }catch{if(id===seq)list.textContent=t.error}
+}
+$('#language').onclick=()=>{zh=!zh;render()}
+$('form').onsubmit=e=>{e.preventDefault();go('/',kind,$('input').value)}
+render()
+</script></html>
